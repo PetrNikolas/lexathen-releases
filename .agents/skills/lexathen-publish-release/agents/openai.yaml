@@ -1,0 +1,3 @@
+interface:
+  display_name: "Lexathen Release Publisher"
+  short_description: "Publish and verify staged Lexathen macOS releases"
