@@ -5,13 +5,13 @@ description: Publish an already built and signed Lexathen universal macOS candid
 
 # Publish a staged Lexathen release
 
-Publish only the exact owner-approved candidate. This skill does not itself authorize a release. Require explicit owner approval for the specific version before creating a draft, uploading assets, or creating a tag. Approval already given in the current task is sufficient; do not ask again. Historical approvals are not approval for another version.
+Publish only the exact owner-approved candidate. This skill does not itself authorize a release. Require explicit owner approval for the specific version before creating a draft, uploading assets, or creating a tag. Approval already given in the current task is sufficient; do not ask again. Historical approvals are not approval for another version. This workflow publishes to the stable updater's GitHub Latest channel; establish that channel intent from the request before mutation. Publication approval with an explicitly different channel is not authorization to promote Latest.
 
 ## Inputs and boundaries
 
 Resolve these from the request and current checkout before any remote mutation:
 
-- Version (plain SemVer), tag `v<version>`, and title `Lexathen <version>`.
+- Version (three numeric SemVer components `MAJOR.MINOR.PATCH`, without prerelease/build suffixes), tag `v<version>`, and title `Lexathen <version>`.
 - Product build source SHA, product checkout, and release notes at `docs/releases/<version>.md` in that checkout.
 - Staging directory and expected SHA-256 values supplied by the owner or approved provenance record.
 - Explicit asset list. For this universal macOS technical-preview workflow it is exactly:
@@ -30,7 +30,7 @@ Do not rebuild, sign, notarize, activate landing URLs, modify product sources, t
 ## Preflight: read-only
 
 1. Establish cwd, Git remote, branch, status, and applicable repository instructions. Preserve unrelated work. Use an explicit `--repo PetrNikolas/lexathen-releases` on every `gh release` command.
-2. Run `gh auth status` without exposing token/key material. Query repository permissions and require `push=true`. Resolve the full remote `main` SHA through the GitHub API and record it as the tag target.
+2. Run `gh auth status` without exposing token/key material. Query the repository and require the expected identity, public visibility, and `push=true`. Resolve the full remote `main` SHA through the GitHub API and record it as the tag target.
 3. Check both the tag ref and release-by-tag endpoints. Only authenticated HTTP 404 responses establish absence. Network, authentication, rate-limit, or permission failures do not. If either tag or release exists, stop; do not overwrite, delete, resume, or re-upload automatically.
 4. Require every expected staging asset to be a regular file. Compute SHA-256 and compare archive and DMG with approved expected values. Require checksum entries for both archive and DMG in `SHA256SUMS.txt`, and check every listed entry against the corresponding staged file; reject unsafe paths, duplicates, unknown entries, or mismatches. Enumerate upload paths explicitly; never upload a staging-directory wildcard.
 5. Parse staged `latest.json`: require the expected version and exactly one platform, `macos-universal`. Its archive URL must equal:
@@ -38,11 +38,13 @@ Do not rebuild, sign, notarize, activate landing URLs, modify product sources, t
    `https://github.com/PetrNikolas/lexathen-releases/releases/download/v<version>/Lexathen_<version>_universal.app.tar.gz`
 
    Compare the inline signature with the staged `.sig` as UTF-8 text with surrounding whitespace trimmed. The manifest references the archive, never the DMG.
-6. Confirm release notes exist and match the approved candidate's scope. Record a digest for every upload file so a later staging change cannot go unnoticed.
+6. Confirm release notes exist and match the approved candidate's scope. Snapshot the approved notes for both upload and later comparison. Record a digest for every upload file so a later staging change cannot go unnoticed.
+7. Inspect the product checkout's existing `tools/verify-published-update-origin.mjs` and its local imports read-only. Confirm they are available, the installed Node runtime supports them, and the verifier accepts this workflow's arguments and checks the public stable origin. Do not execute a modified or incompatible verifier and discover the problem only after publication.
+8. Read the current Latest release through the API. Only an authenticated 404 establishes that no Latest release exists. If present, require a recognized `vMAJOR.MINOR.PATCH` tag and a strictly newer candidate using numeric SemVer comparison, not string sorting. Stop on a newer/equal existing version or an unrecognized channel state; do not silently downgrade Latest. Record the current Latest release ID/tag (or absence) for the final pre-publication check.
 
 ## Create and verify the draft
 
-Use `gh release create` with the resolved full release-repository `main` SHA as `--target`, `--draft`, `--prerelease=false`, `--title`, `--notes-file`, and the five explicit asset paths. Do not create a tag in the product repository. Pass arguments structurally or quote them correctly; do not execute shell strings assembled from untrusted input.
+Use `gh release create` with the resolved full release-repository `main` SHA as `--target`, `--draft`, `--prerelease=false`, `--latest=false`, `--title`, `--notes-file` pointing to the notes snapshot, and the five explicit asset paths. Read the resulting draft through the API and retain its release ID and asset IDs for later comparison. Do not create a tag in the product repository. Pass arguments structurally or quote them correctly; do not execute shell strings assembled from untrusted input.
 
 If creation/upload fails or returns an ambiguous result, inspect remote state read-only and stop with the draft URL/ID and failure evidence. Do not retry mutations blindly or clean up remotely without authorization. GitHub may return an `untagged-*` draft URL before publication; verify the release object's `tag_name` rather than treating that URL as a wrong tag.
 
@@ -52,14 +54,15 @@ Before publishing:
 2. Require exactly the expected asset names/count, with every asset fully uploaded and its size matching staging.
 3. Download all draft assets with `gh release download <tag> --repo PetrNikolas/lexathen-releases --dir <new-temporary-directory>`.
 4. Compare all downloaded files byte-for-byte with staging and against the preflight digests. Recheck the downloaded manifest's version, only-platform constraint, exact archive URL, and inline signature against the downloaded `.sig`.
-5. Stop on any discrepancy. Leave the draft for inspection and report the failure; never publish a partially verified draft.
+5. Immediately before publication, re-read this release by ID, including all assets, and compare its metadata, asset IDs, names, sizes, states, and update timestamps with the downloaded/verified state. Recheck staging digests, remote `main`, and the recorded Latest release ID/tag. A tag may still be absent while the release is a draft; if present, require it to resolve to the pinned release-repository commit. Stop if anything changed; do not silently retarget, re-upload, or promote over a concurrently changed channel. These checks reduce the race window; they do not provide an atomic lock against other publishers.
+6. Stop on any discrepancy. Leave the draft for inspection and report the failure; never publish a partially verified draft.
 
 ## Publish and verify the public origin
 
 Publication is the final remote mutation. After all draft checks pass and the version-specific owner approval is established, run:
 
 ```text
-gh release edit <tag> --repo PetrNikolas/lexathen-releases --draft=false --prerelease=false
+gh release edit <tag> --repo PetrNikolas/lexathen-releases --draft=false --prerelease=false --latest
 ```
 
 Then perform read-only checks. From the supplied product checkout, run the existing verifier unchanged:
@@ -71,14 +74,14 @@ node tools/verify-published-update-origin.mjs \
   --macos-universal-signature <staging-directory>/Lexathen_<version>_universal.app.tar.gz.sig
 ```
 
-This must verify the public stable latest-manifest origin as well as the versioned archive and signature. Do not substitute authenticated asset downloads, a custom origin, or a modified verifier. Confirm the verifier exists during preflight; if unavailable, stop before mutation.
+This must verify the public stable latest-manifest origin as well as the versioned archive and signature. Do not substitute authenticated asset downloads, a custom origin, or a modified verifier. If publication fails or its outcome is ambiguous, inspect state read-only and stop rather than retrying the mutation.
 
 After the verifier succeeds, download the versioned DMG through its public HTTPS release URL without GitHub credentials. Follow only HTTPS redirects and require a successful HTTP response. Compare the full file byte-for-byte with staged DMG and check its approved SHA-256.
 
-Finally query the release and tag ref: require `draft=false`, `prerelease=false`, the exact assets, and the tag resolving to the recorded release-repository commit (dereference annotated tags if necessary).
+Finally query the release, Latest endpoint, and tag ref: require the same published release ID to be Latest, `draft=false`, `prerelease=false`, the exact assets, and the tag resolving to the recorded release-repository commit (dereference annotated tags if necessary).
 
 Stop on any deviation, including after publication. Report clearly if the release is already public but verification failed. Do not unpublish, replace assets, delete tags, retry publication, or activate the landing page as a recovery action. Hash/signature-text matching proves identity with staging; it is not independent cryptographic signature verification or native updater smoke evidence.
 
 ## Completion evidence
 
-Report the release URL, tag, build source SHA, release-repository tag commit, exact asset list, archive/DMG SHA-256, draft byte-comparison results, public verifier exit status/output, public DMG comparison, and final draft/prerelease flags. Distinguish supplied provenance from checks performed now. State failures or unverified gates and confirm that no build/signing/landing activation or unrelated mutation occurred.
+Report the release URL, tag, build source SHA, release-repository tag commit, exact asset list, archive/DMG SHA-256, draft byte-comparison results, public verifier exit status/output, public DMG comparison, and final draft/prerelease/Latest state. Distinguish supplied provenance from checks performed now. State failures or unverified gates and confirm that no build/signing/landing activation or unrelated mutation occurred.
