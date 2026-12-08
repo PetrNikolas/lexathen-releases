@@ -33,7 +33,9 @@ Do not rebuild, sign, notarize, activate landing URLs, modify product sources, t
 2. Run `gh auth status` without exposing token/key material. Query the repository and require the expected identity, public visibility, and `push=true`. Resolve the full remote `main` SHA through the GitHub API and record it as the tag target.
 3. Check both the tag ref and release-by-tag endpoints. Only authenticated HTTP 404 responses establish absence. Network, authentication, rate-limit, or permission failures do not. If either tag or release exists, stop; do not overwrite, delete, resume, or re-upload automatically.
 4. Require every expected staging asset to be a regular file. Compute SHA-256 and compare archive and DMG with approved expected values. Require checksum entries for both archive and DMG in `SHA256SUMS.txt`, and check every listed entry against the corresponding staged file; reject unsafe paths, duplicates, unknown entries, or mismatches. Enumerate upload paths explicitly; never upload a staging-directory wildcard.
-5. Parse staged `latest.json`: require the expected version and exactly one platform, `macos-universal`. Its archive URL must equal:
+5. Before any remote mutation, validate staged `latest.json` offline with the existing product helpers from `tools/create-update-manifest.mjs`. Check raw manifest/signature byte limits and archive size against the exported limits, then parse the manifest as UTF-8 JSON. Require `validateLatestJsonSchema` to return no errors and `createUpdateManifest` to succeed using the parsed version, `pub_date`, notes, and the universal target's staged archive filename/size plus parsed URL/signature. Schema validation alone does not validate field values: both checks are needed to catch malformed timestamps, notes, signatures, filenames, URLs, and size violations before publication. Do not write the helper's generated manifest over staging. Stop if the helpers are unavailable or incompatible; do not skip validation or patch product tooling.
+
+   Also require the expected version and exactly one platform, `macos-universal`. Its archive URL must equal:
 
    `https://github.com/PetrNikolas/lexathen-releases/releases/download/v<version>/Lexathen_<version>_universal.app.tar.gz`
 
@@ -53,7 +55,7 @@ Before publishing:
 1. Read the draft release object and require the expected tag, title, target commit, exact notes, `draft=true`, and `prerelease=false`.
 2. Require exactly the expected asset names/count, with every asset fully uploaded and its size matching staging.
 3. Download all draft assets with `gh release download <tag> --repo PetrNikolas/lexathen-releases --dir <new-temporary-directory>`.
-4. Compare all downloaded files byte-for-byte with staging and against the preflight digests. Recheck the downloaded manifest's version, only-platform constraint, exact archive URL, and inline signature against the downloaded `.sig`.
+4. Compare all downloaded files byte-for-byte with staging and against the preflight digests. Reapply the preflight manifest validation to the downloaded files, including expected version, only-platform constraint, exact archive URL, and inline signature against the downloaded `.sig`.
 5. Immediately before publication, re-read this release by ID, including all assets, and compare its metadata, asset IDs, names, sizes, states, and update timestamps with the downloaded/verified state. Recheck staging digests, remote `main`, and the recorded Latest release ID/tag. A tag may still be absent while the release is a draft; if present, require it to resolve to the pinned release-repository commit. Stop if anything changed; do not silently retarget, re-upload, or promote over a concurrently changed channel. These checks reduce the race window; they do not provide an atomic lock against other publishers.
 6. Stop on any discrepancy. Leave the draft for inspection and report the failure; never publish a partially verified draft.
 
